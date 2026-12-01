@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 
 import os
+import re
+import time
 import subprocess
 import base64
 import tkinter as tk
@@ -20,6 +22,7 @@ TRANSLATIONS = {
         "title": "Asistent Printare Duplex",
         "drop_box": "Trage fișierul aici\nsau\nclick pentru a selecta",
         "selected": "Fișier selectat:\n{name}",
+        "printing": "Se printează...",
         "portrait": "Printează\n\nPortrait",
         "landscape": "Printează\n\nLandscape",
         "default_printer": "Implicită sistem",
@@ -40,6 +43,7 @@ TRANSLATIONS = {
         "title": "Duplex Print Assistant",
         "drop_box": "Drag file here\nor\nclick to select",
         "selected": "Selected file:\n{name}",
+        "printing": "Printing...",
         "portrait": "Print\n\nPortrait",
         "landscape": "Print\n\nLandscape",
         "default_printer": "System Default",
@@ -60,6 +64,7 @@ TRANSLATIONS = {
         "title": "Assistente Stampa Fronte-Retro",
         "drop_box": "Trascina il file qui\no\nclicca per selezionare",
         "selected": "File selezionato:\n{name}",
+        "printing": "Stampa in corso...",
         "portrait": "Stampa\n\nPortrait",
         "landscape": "Stampa\n\nLandscape",
         "default_printer": "Predefinita di sistema",
@@ -295,6 +300,50 @@ class DuplexPrinterApp:
         else:
             messagebox.showerror(self.t["error_title"], self.t["err_invalid"])
 
+    def submit_and_wait(self, cmd):
+        """Trimite job-ul la imprimantă și așteaptă până se termină de printat."""
+        result = subprocess.run(cmd, check=True, capture_output=True, text=True)
+        match = re.search(r"request id is (\S+)", result.stdout)
+        if match:
+            self.wait_for_job(match.group(1))
+
+    def wait_for_job(self, job_id, timeout=900, extra_delay=3):
+        """Așteaptă până când job-ul dispare din coada CUPS (adică s-a terminat)."""
+        self.lbl_drop_info.config(text=self.t["printing"])
+        start = time.time()
+
+        try:
+            while time.time() - start < timeout:
+                try:
+                    out = subprocess.check_output(
+                        ["lpstat", "-W", "not-completed", "-o"], text=True
+                    )
+                except Exception:
+                    break  # dacă lpstat nu merge, nu blocăm aplicația
+
+                still_active = any(
+                    line.split()[0] == job_id
+                    for line in out.splitlines() if line.strip()
+                )
+                if not still_active:
+                    break
+
+                # Așteptăm ~1 secundă, dar menținem interfața vie
+                for _ in range(10):
+                    self.root.update()
+                    time.sleep(0.1)
+
+            # Mică pauză ca ultima foaie să iasă efectiv din imprimantă
+            end = time.time() + extra_delay
+            while time.time() < end:
+                self.root.update()
+                time.sleep(0.1)
+        finally:
+            # Restaurăm textul cu fișierul selectat
+            self.lbl_drop_info.config(
+                text=self.t["selected"].format(name=self.selected_file_name)
+            )
+
     def start_print(self, mode):
         fpath = self.file_path.get().strip()
         if not fpath or not os.path.isfile(fpath):
@@ -351,7 +400,7 @@ class DuplexPrinterApp:
             # Pasul 1: Printează paginile impare
             if mode == "portrait":
                 cmd1 = ["lp"] + printer_arg + ["-o", "page-set=odd", pdf_file]
-                subprocess.run(cmd1, check=True)
+                self.submit_and_wait(cmd1)
 
                 dialog = CustomWaitDialog(self.root, self.t["step2_title_p"], self.t["step2_msg_p"], self.t)
                 if not dialog.result:
@@ -360,11 +409,11 @@ class DuplexPrinterApp:
 
                 # Pasul 2: Printează paginile pare
                 cmd2 = ["lp"] + printer_arg + ["-o", "page-set=even", "-o", "outputorder=reverse", "-o", "orientation-requested=6", pdf_file]
-                subprocess.run(cmd2, check=True)
+                self.submit_and_wait(cmd2)
 
             elif mode == "landscape":
                 cmd1 = ["lp"] + printer_arg + ["-o", "page-set=odd", "-o", "fit-to-page", "-o", "landscape", pdf_file]
-                subprocess.run(cmd1, check=True)
+                self.submit_and_wait(cmd1)
 
                 dialog = CustomWaitDialog(self.root, self.t["step2_title_l"], self.t["step2_msg_l"], self.t)
                 if not dialog.result:
@@ -372,7 +421,7 @@ class DuplexPrinterApp:
                     return
 
                 cmd2 = ["lp"] + printer_arg + ["-o", "page-set=even", "-o", "outputorder=reverse", "-o", "fit-to-page", "-o", "landscape", pdf_file]
-                subprocess.run(cmd2, check=True)
+                self.submit_and_wait(cmd2)
 
             self.cleanup_temp(temp_pdf, pdf_file)
             messagebox.showinfo(self.t["success_title"], self.t["success_msg"])
